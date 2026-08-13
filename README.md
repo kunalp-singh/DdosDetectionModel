@@ -1,229 +1,255 @@
-# DDoS Attack Detection and Mitigation in SDN using Deep Neural Network
+# DDoS Detection and Mitigation in SDN using Deep Neural Network
 
-An implementation of real-time DDoS detection in a Software-Defined Network using a Deep Neural Network, based on the research paper by Hnamte et al. (2024).
+This repository is a prototype SDN-based intrusion-detection system that combines a deep neural network with a Ryu controller and Mininet testbed. The idea is to monitor OpenFlow flow statistics, build a feature vector from flow deltas, classify whether the flow looks like malicious traffic, and if the attack probability is high enough, install a drop rule to block the source IP.
 
----
-
-## What This Project Does
-
-1. A DNN model is trained on the InSDN dataset (and optionally the Kaggle DDoS balanced dataset) to classify network traffic as normal or attack.
-2. A Ryu SDN controller runs in real time, polling OpenFlow flow statistics from switches every 2 seconds.
-3. Per-flow features are extracted from the flow stats and fed into the DNN model.
-4. If the model predicts attack probability above the threshold (0.8), the controller installs a high-priority drop rule on the switch to block the attacker's source IP.
-5. All detections are logged to a CSV file.
-
-The system achieves **99.65% detection accuracy** with **100% precision and recall on normal traffic** (no false positives on legitimate traffic).
+Important status note: this is a working prototype and a partially cleaned-up research project. The codebase contains a main runtime/training path, but there are also alternate scripts and some naming/integration inconsistencies that are still visible in the repo.
 
 ---
 
-## Project Structure
+## What this project does
+
+1. A DNN is trained on SDN-related flow data (primarily InSDN, with optional Kaggle data used as a supplement).
+2. A Ryu controller polls OpenFlow flow statistics from the switches every 2 seconds.
+3. The controller computes per-flow deltas and builds a feature vector from those stats.
+4. The model predicts attack probability for that flow.
+5. If the probability is above the configured threshold (0.8), the controller installs a high-priority drop rule for the attack source IP.
+6. The event is logged to a CSV file.
+
+This is a real-time enforcement loop, not just an offline classifier.
+
+---
+
+## Current repository reality
+
+The repo contains a couple of different implementation paths, and they are not fully reconciled:
+
+- Canonical/primary training script: `train_dnn.py`
+- Alternative/older script: `scripts/train_ddos.py`
+- Alternative or incomplete preprocessing script: `scripts/preprocess_insdn.py`
+- Runtime controller: `sdn_controller.py`
+
+The current codebase strongly suggests that `train_dnn.py` is the script most aligned with the README and controller expectations. The script under `scripts/` appears to be an alternate or legacy implementation and should not be treated as the final canonical pipeline unless explicitly revisited.
+
+---
+
+## Project structure
 
 ```text
-EPICS Project/
-├── .gitignore                 # Excludes heavy datasets/models and local env files
-├── sdn_controller.py            # Ryu SDN controller with live DNN inference
-├── train_dnn.py                 # Training script (InSDN + Kaggle datasets)
+DdosDetectionModel-main/
+├── README.md
+├── sdn_controller.py                  # Ryu controller: collects flow stats, runs inference, blocks attackers
+├── train_dnn.py                      # Main training script for the DNN pipeline
 ├── scripts/
-│   ├── mininet_topology.py      # 6-switch 18-host Mininet topology (paper Section 4.4)
-│   ├── preprocess_insdn.py      # Dataset preprocessing pipeline
-│   └── train_ddos.py            # Alternative DNN training from numpy arrays
+│   ├── mininet_topology.py           # Mininet topology for simulated SDN traffic
+│   ├── preprocess_insdn.py           # Dataset prep script; appears duplicated/incomplete in parts
+│   └── train_ddos.py                # Alternate training script; not the canonical final pipeline
+├── tests/
+│   └── mock_traffic_test.py          # Lightweight mocked tests; not exhaustive coverage
 ├── models/
-│   ├── ddos_dnn_model.h5        # Trained DNN model (primary)
-│   └── ddos_dnn.h5              # Fallback model
+│   └── ddos_dnn.h5                   # Model artifact currently checked in; legacy naming is present
 ├── datasets/
-│   ├── InSDN_DatasetCSV/        # InSDN dataset (Normal, OVS, metasploitable-2)
-│   ├── Kaggle_DDoS/             # Kaggle DDoS dataset (Balanced + Unbalanced)
-│   ├── scaler.pkl               # StandardScaler fitted on training data
-│   ├── feature_names.npy        # Ordered feature names used by the model
-│   ├── label_encoder.pkl        # Label encoder for traffic classes
-│   └── sdn_attack_log.csv       # Runtime detection log (auto-generated)
-└── tests/
-    └── mock_traffic_test.py     # Controller logic unit tests
+│   ├── ddos_paper.csv
+│   ├── real_ddos_paper.csv
+│   └── sample_ddos.csv
+├── requirements.txt
+├── .gitignore
+└── Research paper for reference.pdf
 ```
+
+Notes:
+- The README originally references `models/ddos_dnn_model.h5`, but the actual checked-in file is `models/ddos_dnn.h5`.
+- The controller code loads both names to support compatibility: `ddos_dnn_model.h5` and `ddos_dnn.h5`.
+- The datasets folder in this repository does not currently contain the full SDN training dataset files or the runtime attack log that the README originally described.
 
 ---
 
-## System Requirements
+## System requirements
 
-### OS and Tools
-- Linux (Fedora / Ubuntu)
+### OS and tools
+- Linux-based environment
 - Python 3.11+
-- Mininet + Open vSwitch
-- Ryu SDN Framework
-- hping3 (for attack simulation)
+- Mininet
+- Open vSwitch
+- Ryu
+- hping3 (optional, for flood simulation)
 
-### Install system dependencies
+### Python dependencies
 ```bash
-sudo apt-get update
-sudo apt-get install -y mininet openvswitch-switch hping3
+pip install -r requirements.txt
 ```
 
-### Install Python dependencies
-```bash
-pip install ryu tensorflow scikit-learn pandas numpy joblib
-```
+`requirements.txt` includes:
+- numpy
+- pandas
+- scikit-learn
+- joblib
+- tensorflow
+- matplotlib
+- ryu
+- eventlet
 
 ---
 
-## Setup
+## High-level architecture
 
-```bash
-cd "/home/kp/Downloads/EPICS Project"
-source antigravity_env/bin/activate
+```text
+Mininet hosts / traffic
+        |
+        v
+OVS switches
+        |
+        v
+Ryu controller (OpenFlow 1.3)
+        |
+        | polls flow stats every 2s
+        v
+Flow delta feature vector
+        |
+        v
+DNN inference (attack probability)
+        |
+        +--> prob <= 0.8 => continue monitoring
+        |
+        +--> prob > 0.8 => install drop rule for source IP + log event
 ```
 
-Verify model artifacts exist:
-```bash
-ls -lh models/ddos_dnn_model.h5
-ls -lh datasets/scaler.pkl datasets/feature_names.npy datasets/label_encoder.pkl
-```
-
-If missing, retrain:
-```bash
-python train_dnn.py
-```
+The key design choice is live enforcement. The model is not only classifying traffic; it is being used inside the SDN control plane to push policy into the data plane. A passive classifier alone could detect attacks, but it could not automatically block them in real time.
 
 ---
 
-## Running the Demo
+## Data and training setup
 
-### Terminal 1 — Start Ryu Controller
-```bash
-cd "/home/kp/Downloads/EPICS Project"
-source antigravity_env/bin/activate
-python -m ryu.cmd.manager --ofp-tcp-listen-port 6633 sdn_controller.py
-```
+### Primary dataset
+The project is built around InSDN and uses its flow-based traffic patterns as the main training source.
 
-Wait until you see:
-```
-Loaded DNN model: .../models/ddos_dnn_model.h5
-Loaded 81 feature names.
-instantiating app ryu.controller.ofp_handler of OFPHandler
-Registered datapath=1 (via features)
-...
-```
+The training script explicitly loads InSDN data from files such as:
+- `Normal_data.csv`
+- `OVS.csv`
+- `metasploitable-2.csv`
 
-### Terminal 2 — Start Mininet Topology
-```bash
-sudo mn -c
-sudo python3 "/home/kp/Downloads/EPICS Project/scripts/mininet_topology.py"
-```
+This is meaningful for an SDN-specific detector because the system is not using arbitrary packet-level data; it is using flow metadata generated by the switches.
 
-### Terminal 3 — Watch Detection Log
-```bash
-tail -f "/home/kp/Downloads/EPICS Project/datasets/sdn_attack_log.csv"
-```
+### Optional Kaggle data
+The training script optionally loads a sample from the Kaggle DDoS dataset and concatenates it with the InSDN data if available. If the Kaggle files are missing, it falls back to InSDN only.
+
+This is explicitly optional and not the foundation of the pipeline.
+
+### Feature handling
+The controller reconstructs a flow feature vector from OpenFlow stats such as:
+- port numbers
+- flow duration
+- packet counts and byte counts
+- packet and byte rates
+- protocol flags and one-hot protocol fields
+- lengths and IAT-related values
+
+This is a live approximation of the training-time feature space. The repo does not contain a perfect, fully reconciled feature schema file for both training and live inference, so this should be treated as a prototype limitation rather than a finalized production pipeline.
+
+### Scaling and persistence
+The scaler is saved and reloaded at runtime because the model expects standardized inputs. This is important: without saving the fitted scaler, the model would not receive the same transformation during inference that it saw during training.
 
 ---
 
-## Running the Attack Simulation
+## Model architecture
 
-Inside the `mininet>` prompt:
+The DNN in `train_dnn.py` is a four-hidden-layer network:
 
-**Step 1 — Send normal traffic (should not trigger detection):**
+- Dense(128, activation="relu")
+- BatchNormalization()
+- Dense(256, activation="relu")
+- BatchNormalization()
+- Dense(128, activation="relu")
+- BatchNormalization()
+- Dense(128, activation="relu")
+- Dropout(0.1)
+- Dense(output_units, activation="softmax")
+
+This uses:
+- Adam optimizer
+- learning rate 0.0001
+- categorical cross-entropy loss
+- early stopping and learning-rate reduction callbacks
+
+This is a reasonable prototype choice for tabular flow data, but it is not presented here as proof that it is the single best model architecture for the task.
+
+---
+
+## Runtime controller logic
+
+`sdn_controller.py` does the following:
+
+- registers datapaths when switches appear
+- requests flow stats every 2 seconds
+- skips first observations of a flow because there is no previous delta
+- ignores zero-delta and low-rate idle flows
+- builds a per-flow feature row from the delta between poll cycles
+- calls the model to score the flow
+- if probability > 0.8, logs the event and installs a source-IP drop rule
+- adds the source IP to a blocked set
+
+Important limitation: there is no unblocking or timeout mechanism in the controller. The block is effectively persistent until restart, as noted in the project docs.
+
+---
+
+## How to run it
+
+### Install dependencies
+```bash
+pip install -r requirements.txt
+```
+
+### Train the model
+```bash
+python3 train_dnn.py
+```
+
+### Start the Ryu controller
+```bash
+python3 -m ryu.cmd.manager --ofp-tcp-listen-port 6633 sdn_controller.py
+```
+
+### Launch Mininet topology
+```bash
+sudo python3 scripts/mininet_topology.py
+```
+
+### Optional: simulate attack traffic
+From the Mininet CLI, for example:
 ```bash
 h1 ping -c 10 h2
-```
-
-**Step 2 — Simulate DDoS SYN flood attack:**
-```bash
 h3 hping3 -S --flood -p 80 10.0.0.2
 ```
 
-Let it run for 30 seconds, then press `Ctrl+C`.
+---
 
-**Expected controller output:**
-```
-DDoS DETECTED dpid=1 src=10.0.0.3 dst=10.0.0.2 p=1.0000
-Blocked attacker IP: 10.0.0.3
-```
+## Current caveats and limitations
 
-**Expected log file entry:**
-```
-timestamp,dpid,src_ip,dst_ip,src_port,dst_port,protocol,packet_count,byte_count,duration,attack_probability
-1774864246,1,10.0.0.3,10.0.0.2,0,80,6,83617,4515318,0.04,1.0
-```
+This project is useful for learning and prototyping, but it has several important limitations you should know before describing it as a finished system:
+
+- The repo contains multiple training/preprocessing scripts, and they are not fully reconciled into one canonical pipeline.
+- `scripts/preprocess_insdn.py` appears duplicated/incomplete and should not be treated as a clean final implementation without review.
+- The model file naming is inconsistent: README says `ddos_dnn_model.h5`, but the repo currently includes `ddos_dnn.h5`.
+- The controller is designed to load both names, which indicates a rename or migration happened, but the history is not cleanly represented in this repo snapshot.
+- The expected generated artifacts (scaler, feature names, label encoder, attack log) are not committed in the current working tree.
+- The controller logic and training logic are conceptually aligned, but the feature schema between training-time and live inference is not perfectly cleanly tracked in a single reproducible artifact.
+- The test suite is lightweight and mostly mock-based; it does not provide exhaustive validation.
+- There is no timeout/unblock mechanism for blocked IPs.
+- This is a Mininet simulation prototype, not a production-grade traffic-validation environment.
 
 ---
 
-## Detection Logic
+## Bottom line
 
-| Parameter | Value |
-|---|---|
-| Poll interval | 2.0 seconds |
-| Minimum packet rate to evaluate | 100 packets/s |
-| Attack probability threshold | 0.8 (80%) |
-| Block rule priority | 100 (high) |
-| Model architecture | 4-layer DNN: 128→256→128→128 neurons |
-| Optimizer | Adam (lr=0.0001) |
-| Training epochs | 30 |
-| Activation | ReLU (hidden), Softmax (output) |
+This repository is best understood as a prototype SDN-based DDoS detection system that shows how machine learning can be used inside a live network control loop. It is a good project for learning:
 
----
+- DNNs for tabular network data
+- flow-feature engineering
+- OpenFlow/Ryu networking patterns
+- inference in a live control loop
+- model artifact persistence
+- security-focused ML system design
 
-## Model Performance
-
-Trained on InSDN + Kaggle DDoS Balanced datasets combined:
-
-| Class | Precision | Recall | F1 |
-|---|---|---|---|
-| Normal | 1.00 | 1.00 | 1.00 |
-| DDoS | 0.99 | 1.00 | 0.99 |
-| DoS | 1.00 | 1.00 | 1.00 |
-| Probe | 1.00 | 1.00 | 1.00 |
-| BFA | 0.98 | 0.99 | 0.98 |
-| **Overall** | **1.00** | **1.00** | **1.00** |
-
-**Overall accuracy: 99.65%**
-
----
-
-## Network Topology (Paper Section 4.4)
-
-```
-h1  h2  h3        h4  h5  h6        h7  h8  h9
- \  |  /           \  |  /           \  |  /
-  [s1]──────────[s2]──────────[s3]
-                  |
-                  |
-  [s4]──────────[s5]──────────[s6]
- /  |  \           /  |  \           /  |  \
-h10 h11 h12      h13 h14 h15      h16 h17 h18
-
-All switches connected to Ryu Controller via OpenFlow 1.3 (port 6633)
-```
-
-- 6 switches (s1–s6), 18 hosts (h1–h18), 3 hosts per switch
-- OpenFlow 1.3 protocol
-- Controller: Ryu on port 6633
-
----
-
-## Known Behaviour
-
-- First observation of a new flow is skipped — no delta exists yet. Detection begins from the second polling cycle onward.
-- Detection generally triggers within 4–6 seconds of a flood attack starting.
-- Blocking is source-IP based and persists until the controller or network is restarted.
-- Not all switches may register on every run due to a race condition between OVS 3.6 and Ryu's event loop on newer Linux kernels. Detection still works on registered switches.
-- The attack simulation host (h3) must be on a registered switch for detection to work.
-
----
-
-## Troubleshooting
-
-**Controller shows no `Registered datapath` lines:**
-Restart both the controller and the Mininet topology. Ensure the controller starts before Mininet.
-
-**No DDoS DETECTED after flood:**
-Run the flood for at least 30 seconds. The controller needs 2+ polling cycles to compute flow deltas.
-
-**`ModuleNotFoundError: No module named 'joblib'`:**
-```bash
-pip install joblib numpy pandas scikit-learn tensorflow
-```
-
-**`eventlet.wsgi` attribute error:**
-Apply the wsgi.py patch described in the setup notes, or reinstall Ryu inside the virtualenv.
+But it is not a fully polished end-to-end, artifact-clean, production-ready pipeline. The repo is honest enough to be a useful applied-AI learning project, but it still carries real prototype and cleanup issues.
 
 ---
 
